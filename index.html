@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#060a12" />
+  <meta name="description" content="A polished mini snake arcade game." />
+  <title>Snake — Mini Arcade</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-main">
+        <div class="brand">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32">
+              <defs>
+                <linearGradient id="logo-grad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#4ade80" />
+                  <stop offset="1" stop-color="#0ea5e9" />
+                </linearGradient>
+              </defs>
+              <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#logo-grad)" />
+              <path d="M9.5 21.5c0-3.3 2.7-6 6-6h1c3.3 0 6-2.7 6-6" fill="none"
+                    stroke="#04240f" stroke-width="3.4" stroke-linecap="round" />
+              <circle cx="22.5" cy="9.5" r="2.3" fill="#04240f" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>Snake</strong>
+            <small>Mini arcade</small>
+          </span>
+        </div>
+
+        <div class="chips">
+          <div class="chip chip--hero">
+            <span>Score</span>
+            <strong id="score">0</strong>
+          </div>
+          <div class="chip">
+            <span>Best</span>
+            <strong id="best">0</strong>
+          </div>
+          <div class="chip">
+            <span>Level</span>
+            <strong id="level">1</strong>
+          </div>
+          <div class="chip chip--cpu" id="ai-badge" hidden>
+            <span>CPU</span>
+            <strong id="ai-score">0</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="progress">
+        <div class="progress-head">
+          <span>Next level</span>
+          <span id="progress-label">0 / 5</span>
+        </div>
+        <div class="progress-track"><i id="progress-fill"></i></div>
+      </div>
+    </header>
+
+    <main class="stage">
+      <div class="board-wrap">
+        <canvas id="board" aria-label="Snake game board"></canvas>
+        <div class="announce" id="announce" aria-live="polite"></div>
+
+        <div class="overlay" id="overlay">
+          <div class="card">
+            <p class="eyebrow" id="overlay-eyebrow">Mini arcade</p>
+            <h2 id="overlay-title">Snake</h2>
+            <p class="overlay-text" id="overlay-text">Grab dots. At level 3 the CPU joins — bite its body to cut it, or clash head-on when you are longer.</p>
+            <span class="badge" id="badge" hidden>New best</span>
+
+            <div class="setup" id="setup">
+              <div class="setup-row">
+                <span class="setup-label">Speed</span>
+                <div class="segmented" role="group" aria-label="Difficulty">
+                  <button type="button" data-diff="relaxed">Relaxed</button>
+                  <button type="button" data-diff="classic" class="is-active">Classic</button>
+                  <button type="button" data-diff="turbo">Turbo</button>
+                </div>
+              </div>
+
+              <label class="switch">
+                <input type="checkbox" id="wrap-toggle" />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+                <span class="switch-text">Wrap through walls</span>
+              </label>
+            </div>
+
+            <button id="overlay-btn" type="button">Play</button>
+            <p class="overlay-hint" id="overlay-hint">Arrows / WASD &middot; Space to pause</p>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="dash">
+      <div class="dash-group controls-group">
+        <span class="dash-label">Controls</span>
+        <div class="actions">
+          <button id="pause-btn" class="action" type="button">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6.5" y="5" width="3.8" height="14" rx="1.6" />
+              <rect x="13.7" y="5" width="3.8" height="14" rx="1.6" />
+            </svg>
+            <span>Pause</span>
+          </button>
+          <button id="restart-btn" class="action" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-2.3-5.7" />
+              <path d="M20 4v4.2h-4.2" />
+            </svg>
+            <span>Restart</span>
+          </button>
+          <button id="sound-btn" class="action" type="button" aria-label="Toggle sound">
+            <i class="action-icon" id="sound-icon"></i>
+            <span>Sound</span>
+          </button>
+          <button id="full-btn" class="action" type="button" aria-label="Toggle fullscreen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 9V4h5" />
+              <path d="M20 9V4h-5" />
+              <path d="M4 15v5h5" />
+              <path d="M20 15v5h-5" />
+            </svg>
+            <span>Fullscreen</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="dash-group mode-group">
+        <span class="dash-label">Mode</span>
+        <p class="mode" id="mode-label">Classic &middot; Walls</p>
+        <p class="duel" id="duel-label" hidden>You <b id="you-len">3</b> <span>&middot;</span> CPU <b id="cpu-len">3</b></p>
+      </div>
+
+      <div class="dash-group keys">
+        <span class="dash-label">Keys</span>
+        <ul class="keys-list">
+          <li><kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd><span>Move</span></li>
+          <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move</span></li>
+          <li><kbd>Space</kbd><span>Pause</span></li>
+          <li><kbd>R</kbd><span>Restart</span></li>
+          <li><kbd>M</kbd><span>Mute</span></li>
+        </ul>
+      </div>
+
+      <div class="move-group">
+        <span class="dash-label">Move</span>
+        <div class="dpad" aria-label="Direction controls">
+          <button class="up" type="button" data-dir="up" aria-label="Move up">&#9650;</button>
+          <button class="left" type="button" data-dir="left" aria-label="Move left">&#9664;</button>
+          <button class="pause" id="pad-pause" type="button" aria-label="Pause">&#10074;&#10074;</button>
+          <button class="right" type="button" data-dir="right" aria-label="Move right">&#9654;</button>
+          <button class="down" type="button" data-dir="down" aria-label="Move down">&#9660;</button>
+        </div>
+      </div>
+
+      <p class="dash-note">Eat 5 dots to level up. At level 3 the cyan CPU joins — bite its body to cut it down, or hit it head-on when you are longer.</p>
+    </aside>
+  </div>
+
+  <script src="snake.js"></script>
+</body>
+</html>
