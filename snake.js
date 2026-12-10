@@ -1,4 +1,4 @@
-/* Snake — a mini arcade game with a rival CPU snake. */
+/* Snake — a mini arcade game with rival CPU snakes. */
 (function () {
   'use strict';
 
@@ -7,11 +7,23 @@
   var LEVEL_EVERY = 5; // foods needed to advance a level
   var BASE_POINTS = 10;
   var TAU = Math.PI * 2;
-  var AI_LEVEL = 3; // level at which the CPU appears
-  var AI_WARN_DELAY = 1400; // warning time before the CPU enters
+  var AI_LEVEL = 3; // level at which the first CPU appears
+  var AI_MAX = 6; // most CPUs on the board at once
+  var AI_WARN_DELAY = 1400; // warning time before a CPU enters
   var AI_CRASH_DELAY = 4500; // ms before a crashed CPU respawns
+  var AI_SPAWN_GAP = 1100; // gap between consecutive CPU arrivals
   var AI_MAX_LENGTH = 46;
   var AI_SPEED_FACTOR = 1.25; // CPU is a bit slower than the player
+  var AI_HUNT_SPEED_FACTOR = 0.92; // a tail hunter moves slightly faster
+
+  var MEAT_MAX = 3; // a food wave holds 1-3 meats
+  var MAX_BLOCKS = 18;
+  var MAX_HOLES = 12;
+  var WIN_LEVEL = 30; // reaching this level wins the run
+
+  var HUNT_LEVEL = 5; // CPUs start hunting your tail here
+  var HUNT_MIN_LENGTH = 5; // only a long tail is worth chasing
+  var HUNT_COOLDOWN = 3200; // pause after a bite so you can recover
 
   var DIFFICULTIES = {
     relaxed: { label: 'Relaxed', base: 175, min: 105 },
@@ -25,17 +37,31 @@
     glow: 'rgba(74, 222, 128, 0.85)'
   };
 
-  var AI_STYLE = {
-    head: [125, 240, 255],
-    tail: [12, 116, 148],
-    glow: 'rgba(34, 211, 238, 0.85)'
-  };
+  // Every CPU draws a random palette, so rivals are never all one color.
+  var CPU_STYLES = [
+    { name: 'cyan', head: [125, 240, 255], tail: [12, 116, 148], glow: 'rgba(34, 211, 238, 0.85)' },
+    { name: 'gold', head: [255, 214, 102], tail: [153, 90, 8], glow: 'rgba(251, 191, 36, 0.85)' },
+    { name: 'pink', head: [255, 148, 196], tail: [150, 24, 86], glow: 'rgba(244, 114, 182, 0.85)' },
+    { name: 'violet', head: [196, 181, 253], tail: [88, 28, 165], glow: 'rgba(167, 139, 250, 0.85)' },
+    { name: 'coral', head: [255, 168, 120], tail: [154, 52, 18], glow: 'rgba(251, 146, 60, 0.85)' },
+    { name: 'blue', head: [147, 197, 253], tail: [29, 78, 216], glow: 'rgba(96, 165, 250, 0.85)' }
+  ];
 
   var DIRS = [
     { x: 1, y: 0 },
     { x: -1, y: 0 },
     { x: 0, y: 1 },
     { x: 0, y: -1 }
+  ];
+
+  // Linked hole pairs share a color and number: enter one, pop out the other.
+  var PORTAL_STYLES = [
+    '167, 139, 250',
+    '45, 212, 191',
+    '251, 191, 36',
+    '244, 114, 182',
+    '96, 165, 250',
+    '251, 146, 60'
   ];
 
   /* ---------------- DOM ---------------- */
@@ -63,6 +89,7 @@
     wrap: $('wrap-toggle'),
     badge: $('badge'),
     aiBadge: $('ai-badge'),
+    aiLabel: $('ai-label'),
     aiScore: $('ai-score'),
     pause: $('pause-btn'),
     restart: $('restart-btn'),
@@ -73,6 +100,17 @@
     duel: $('duel-label'),
     youLen: $('you-len'),
     cpuLen: $('cpu-len'),
+    battle: $('battle-stats'),
+    killCount: $('kill-count'),
+    tailCount: $('tail-count'),
+    hunt: $('hunt-indicator'),
+    huntText: $('hunt-text'),
+    winTarget: $('win-target'),
+    stats: $('overlay-stats'),
+    statScore: $('stat-score'),
+    statLevel: $('stat-level'),
+    statLength: $('stat-length'),
+    statKills: $('stat-kills'),
     announce: $('announce'),
     padPause: $('pad-pause')
   };
@@ -96,8 +134,10 @@
     prevSnake: [],
     dir: { x: 1, y: 0 },
     queue: [],
-    food: { x: 0, y: 0 },
-    foodAt: 0,
+    foods: [],
+    blocks: [],
+    holes: [],
+    nextHolePair: 1,
     score: 0,
     best: Number(localStorage.getItem('snake.best') || 0),
     foodEaten: 0,
@@ -112,10 +152,12 @@
     floaters: [],
     shake: 0,
     flash: 0,
-    ai: null,
+    ais: [],
     aiScore: 0,
     aiRespawnAt: 0,
-    cpuKills: 0
+    cpuKills: 0,
+    tailsLost: 0,
+    huntCooldownUntil: 0
   };
 
   /* ---------------- Sound ---------------- */
@@ -186,6 +228,10 @@
     aiCrash: function () {
       this.tone(420, 60, 0.4, 'sawtooth', 0.05);
     },
+    portal: function () {
+      this.tone(380, 940, 0.1, 'sine', 0.045);
+      this.tone(940, 480, 0.16, 'triangle', 0.03, 0.08);
+    },
     bite: function () {
       this.tone(240, 96, 0.09, 'square', 0.05);
       this.tone(150, 70, 0.13, 'sawtooth', 0.04, 0.05);
@@ -217,8 +263,9 @@
     return Math.max(d.min, d.base - (state.level - 1) * 8);
   }
 
-  function aiStepMs() {
-    return Math.max(80, Math.round(stepMs() * AI_SPEED_FACTOR));
+  function aiStepMs(ai) {
+    var factor = ai && ai.hunting ? AI_HUNT_SPEED_FACTOR : AI_SPEED_FACTOR;
+    return Math.max(70, Math.round(stepMs() * factor));
   }
 
   function cellSize() {
@@ -247,12 +294,64 @@
       (state.wrap ? 'Wrap' : 'Walls');
   }
 
+  function playerTailCell() {
+    return state.snake[state.snake.length - 1] || null;
+  }
+
+  function huntActive() {
+    return state.phase === 'playing' &&
+      state.level >= HUNT_LEVEL &&
+      state.snake.length >= HUNT_MIN_LENGTH &&
+      state.ais.length > 0 &&
+      state.pulse >= state.huntCooldownUntil;
+  }
+
+  var huntHudShown = null;
+
+  function updateHuntHud() {
+    if (!ui.hunt) return;
+    var active = huntActive();
+    if (huntHudShown === active) return;
+    huntHudShown = active;
+    ui.hunt.hidden = !active;
+    if (active && ui.huntText) {
+      var tail = playerTailCell();
+      ui.huntText.textContent = tail && state.level >= HUNT_LEVEL
+        ? 'CPU hunting your tail'
+        : 'CPU hunting';
+    }
+  }
+
+  function updateWinTarget() {
+    if (!ui.winTarget) return;
+    if (state.level >= WIN_LEVEL) {
+      ui.winTarget.textContent = 'Level ' + WIN_LEVEL + ' reached';
+    } else {
+      var left = WIN_LEVEL - state.level;
+      ui.winTarget.textContent = 'Win at level ' + WIN_LEVEL + ' \u00b7 ' +
+        left + ' level' + (left === 1 ? '' : 's') + ' to go';
+    }
+  }
+
   function updateDuelHud() {
     if (!ui.duel) return;
-    var active = !!state.ai;
+    var active = state.ais.length > 0;
     ui.duel.hidden = !active;
     ui.youLen.textContent = state.snake.length;
-    ui.cpuLen.textContent = active ? state.ai.snake.length : 0;
+
+    var longest = 0;
+    for (var i = 0; i < state.ais.length; i++) {
+      if (state.ais[i].snake.length > longest) longest = state.ais[i].snake.length;
+    }
+    ui.cpuLen.textContent = active ? longest : 0;
+
+    if (ui.battle) {
+      ui.battle.hidden = !active && !state.cpuKills && !state.tailsLost;
+      ui.killCount.textContent = state.cpuKills;
+      ui.tailCount.textContent = state.tailsLost;
+    }
+
+    updateHuntHud();
   }
 
   function updateHud() {
@@ -265,9 +364,13 @@
     ui.progressFill.style.width = (inLevel / LEVEL_EVERY) * 100 + '%';
     updateMode();
     updateDuelHud();
+    updateWinTarget();
   }
 
   function updateAiHud() {
+    if (ui.aiLabel) {
+      ui.aiLabel.textContent = state.ais.length > 1 ? 'CPU x' + state.ais.length : 'CPU';
+    }
     ui.aiScore.textContent = state.aiScore;
     updateDuelHud();
   }
@@ -318,11 +421,13 @@
     clearAnnounce();
     ui.setup.classList.remove('hidden');
     ui.badge.hidden = true;
+    if (ui.stats) ui.stats.hidden = true;
     ui.eyebrow.textContent = 'Mini arcade';
     ui.title.textContent = 'Snake';
     ui.title.className = '';
-    ui.text.textContent = 'Grab dots. At level ' + AI_LEVEL +
-      ' the CPU joins \u2014 bite its body to cut it down, or clash head-on when you are longer.';
+    ui.text.textContent = 'Grab 1-3 meats. Blocks are deadly; matching holes warp you across the board. ' +
+      'Reach level ' + WIN_LEVEL + ' to win. From level ' + AI_LEVEL +
+      ' CPUs join \u2014 and from level ' + HUNT_LEVEL + ' they hunt your tail. Bite theirs back!';
     ui.playBtn.textContent = 'Play';
     ui.hint.textContent = 'Arrows / WASD \u00b7 Space to pause';
     showOverlay();
@@ -332,6 +437,7 @@
     clearAnnounce();
     ui.setup.classList.add('hidden');
     ui.badge.hidden = true;
+    if (ui.stats) ui.stats.hidden = true;
     ui.eyebrow.textContent = 'Standby';
     ui.title.textContent = 'Paused';
     ui.title.className = 'is-paused';
@@ -342,22 +448,44 @@
   }
 
   function killSummary() {
-    if (!state.cpuKills) return '';
-    return ' CPU downs: ' + state.cpuKills + '.';
+    var parts = [];
+    if (state.cpuKills) parts.push('CPU downs: ' + state.cpuKills);
+    if (state.tailsLost) parts.push('tails lost: ' + state.tailsLost);
+    return parts.length ? ' ' + parts.join(' \u00b7 ') + '.' : '';
+  }
+
+  function updateStatsPanel() {
+    if (!ui.stats) return;
+    ui.statScore.textContent = state.score;
+    ui.statLevel.textContent = state.level;
+    ui.statLength.textContent = state.snake.length;
+    ui.statKills.textContent = state.cpuKills;
   }
 
   function showGameOver(won, cause) {
     clearAnnounce();
     ui.setup.classList.remove('hidden');
     ui.badge.hidden = !(state.newBest && !won);
-    ui.eyebrow.textContent = won ? 'Board cleared' : 'Run over';
+    if (ui.stats) ui.stats.hidden = false;
+    updateStatsPanel();
+    ui.eyebrow.textContent = won
+      ? (cause === 'level' ? 'Level ' + WIN_LEVEL : 'Board cleared')
+      : 'Run over';
     ui.title.textContent = won ? 'You win!' : 'Game over';
     ui.title.className = won ? 'is-win' : 'is-over';
 
     if (won) {
-      ui.text.textContent = 'You filled every cell. That is absurdly good.' + killSummary();
+      ui.text.textContent = cause === 'level'
+        ? 'You reached level ' + WIN_LEVEL + '. The board is yours.' + killSummary()
+        : 'You filled every cell. That is absurdly good.' + killSummary();
     } else if (cause === 'cpu') {
-      ui.text.textContent = 'The CPU won the head-on clash. You scored ' +
+      ui.text.textContent = 'A CPU won the head-on clash. You scored ' +
+        state.score + '.' + killSummary();
+    } else if (cause === 'tail') {
+      ui.text.textContent = 'A CPU chewed through your tail. You scored ' +
+        state.score + '.' + killSummary();
+    } else if (cause === 'block') {
+      ui.text.textContent = 'A block stopped you cold. You scored ' +
         state.score + '.' + killSummary();
     } else {
       ui.text.textContent = 'You scored ' + state.score + ' point' +
@@ -424,13 +552,20 @@
     state.floaters = [];
     state.shake = 0;
     state.flash = 0;
-    state.ai = null;
+    state.foods = [];
+    state.blocks = [];
+    state.holes = [];
+    state.nextHolePair = 1;
+    state.ais = [];
     state.aiScore = 0;
     state.aiRespawnAt = 0;
     state.cpuKills = 0;
+    state.tailsLost = 0;
+    state.huntCooldownUntil = 0;
+    huntHudShown = null;
     ui.aiBadge.hidden = true;
     updateAiHud();
-    spawnFood();
+    spawnFoodWave();
     updateHud();
     resizeBoard();
   }
@@ -461,19 +596,62 @@
     for (i = 0; i < state.snake.length; i++) {
       if (state.snake[i].x === x && state.snake[i].y === y) return true;
     }
-    if (state.ai) {
-      for (i = 0; i < state.ai.snake.length; i++) {
-        if (state.ai.snake[i].x === x && state.ai.snake[i].y === y) return true;
+    for (var a = 0; a < state.ais.length; a++) {
+      var cpu = state.ais[a].snake;
+      for (i = 0; i < cpu.length; i++) {
+        if (cpu[i].x === x && cpu[i].y === y) return true;
       }
     }
     return false;
   }
 
-  function spawnFood() {
+  function foodAtCell(x, y) {
+    for (var i = 0; i < state.foods.length; i++) {
+      if (state.foods[i].x === x && state.foods[i].y === y) return i;
+    }
+    return -1;
+  }
+
+  function hasBlock(x, y) {
+    for (var i = 0; i < state.blocks.length; i++) {
+      if (state.blocks[i].x === x && state.blocks[i].y === y) return true;
+    }
+    return false;
+  }
+
+  function holeAt(x, y) {
+    for (var i = 0; i < state.holes.length; i++) {
+      if (state.holes[i].x === x && state.holes[i].y === y) return state.holes[i];
+    }
+    return null;
+  }
+
+  function hasHole(x, y) {
+    return !!holeAt(x, y);
+  }
+
+  function partnerHole(hole) {
+    if (!hole) return null;
+    for (var i = 0; i < state.holes.length; i++) {
+      var other = state.holes[i];
+      if (other !== hole && other.pair === hole.pair) return other;
+    }
+    return null;
+  }
+
+  function isHazard(x, y) {
+    return hasBlock(x, y) || hasHole(x, y);
+  }
+
+  function cellFree(x, y) {
+    return !occupied(x, y) && !isHazard(x, y) && foodAtCell(x, y) === -1;
+  }
+
+  function spawnFoodWave() {
     var free = [];
     for (var y = 0; y < state.rows; y++) {
       for (var x = 0; x < state.cols; x++) {
-        if (!occupied(x, y)) free.push({ x: x, y: y });
+        if (cellFree(x, y)) free.push({ x: x, y: y });
       }
     }
 
@@ -482,15 +660,87 @@
       return;
     }
 
-    state.food = free[Math.floor(Math.random() * free.length)];
-    state.foodAt = state.pulse;
+    var count = 1 + Math.floor(Math.random() * MEAT_MAX);
+    if (count > free.length) count = free.length;
+
+    state.foods = [];
+    for (var n = 0; n < count; n++) {
+      var pick = free.splice(Math.floor(Math.random() * free.length), 1)[0];
+      state.foods.push({ x: pick.x, y: pick.y, at: state.pulse + n * 45 });
+    }
   }
 
-  function eat() {
-    var cell = cellSize();
-    var c = { x: (state.food.x + 0.5) * cell, y: (state.food.y + 0.5) * cell };
+  function hazardFreeCells() {
+    var free = [];
+    var head = state.snake[0];
 
+    for (var y = 0; y < state.rows; y++) {
+      for (var x = 0; x < state.cols; x++) {
+        if (!cellFree(x, y)) continue;
+        if (head && Math.abs(x - head.x) + Math.abs(y - head.y) < 4) continue;
+        free.push({ x: x, y: y });
+      }
+    }
+
+    return free;
+  }
+
+  function addHazardCells(list, count, max) {
+    if (list.length >= max) return;
+    count = Math.min(count, max - list.length);
+
+    for (var n = 0; n < count; n++) {
+      var free = hazardFreeCells();
+      if (!free.length) return;
+      list.push(free[Math.floor(Math.random() * free.length)]);
+    }
+  }
+
+  function addHolePair() {
+    if (state.holes.length + 2 > MAX_HOLES) return;
+
+    var free = hazardFreeCells();
+    if (free.length < 2) return;
+
+    var a = free.splice(Math.floor(Math.random() * free.length), 1)[0];
+    var b = free.splice(Math.floor(Math.random() * free.length), 1)[0];
+    var pair = state.nextHolePair++;
+
+    state.holes.push(
+      { x: a.x, y: a.y, pair: pair },
+      { x: b.x, y: b.y, pair: pair }
+    );
+  }
+
+  function addHazards() {
+    addHazardCells(state.blocks, 1, MAX_BLOCKS);
+    if (state.level % 3 === 0) addHazardCells(state.blocks, 1, MAX_BLOCKS);
+    addHolePair();
+  }
+
+  function portalJump(entry, exit) {
+    var cell = cellSize();
+    var palette = ['#a78bfa', '#7dd3fc', '#e0e7ff'];
+
+    burst((entry.x + 0.5) * cell, (entry.y + 0.5) * cell, 10, palette, 125);
+    burst((exit.x + 0.5) * cell, (exit.y + 0.5) * cell, 12, palette, 145);
+
+    sound.portal();
+    buzz(12);
+    state.shake = Math.max(state.shake, 0.16);
+  }
+
+  function eat(index) {
+    var food = state.foods[index];
+    if (!food) return;
+
+    state.foods.splice(index, 1);
+
+    var cell = cellSize();
+    var c = { x: (food.x + 0.5) * cell, y: (food.y + 0.5) * cell };
     var gain = BASE_POINTS + (state.level - 1) * 2;
+    var targetBefore = cpuTargetCount();
+
     state.score += gain;
     state.foodEaten++;
 
@@ -505,9 +755,30 @@
       state.level = nextLevel;
       sound.levelUp();
       addFloater(state.viewW / 2, state.viewH / 2 - cell, 'LEVEL ' + state.level, '#7dd3fc', cell);
-      if (state.level === AI_LEVEL && !state.ai) {
+
+      if (state.level >= WIN_LEVEL) {
+        finish(true, 'level');
+        return;
+      }
+
+      addHazards();
+
+      var targetAfter = cpuTargetCount();
+      if (state.level === HUNT_LEVEL) {
+        if (targetAfter > targetBefore) state.aiRespawnAt = state.pulse + AI_WARN_DELAY;
+        announce('TAIL HUNT ON \u00b7 CPUS BITE BACK', 'warn');
+        var huntTail = playerTailCell();
+        if (huntTail) {
+          var fx = (huntTail.x + 0.5) * cell;
+          var fy = (huntTail.y + 0.5) * cell - cell * 0.7;
+          if (state.viewW) fx = clamp(fx, cell * 2.4, state.viewW - cell * 2.4);
+          if (state.viewH) fy = clamp(fy, cell * 0.9, state.viewH - cell * 0.5);
+          addFloater(fx, fy, 'TAIL HUNT!', '#ff9db0', cell * 0.6);
+        }
+        buzz(45);
+      } else if (targetAfter > targetBefore) {
         state.aiRespawnAt = state.pulse + AI_WARN_DELAY;
-        announce('CPU INCOMING', 'warn');
+        announce(targetAfter > 1 ? 'CPU x' + targetAfter + ' INCOMING' : 'CPU INCOMING', 'warn');
         buzz(24);
       }
     }
@@ -516,7 +787,7 @@
     burst(c.x, c.y, 14, ['#86ffc4', '#4ade80', '#ffd166'], 140);
     addFloater(c.x, c.y - cell * 0.3, '+' + gain, '#d9ffe8', cell * 0.55);
 
-    spawnFood();
+    if (state.foods.length === 0) spawnFoodWave();
     updateHud();
   }
 
@@ -537,7 +808,24 @@
       return;
     }
 
-    var eating = head.x === state.food.x && head.y === state.food.y;
+    if (hasBlock(head.x, head.y)) {
+      finish(false, 'block');
+      return;
+    }
+
+    var entry = holeAt(head.x, head.y);
+    if (entry) {
+      var exit = partnerHole(entry);
+      if (exit) {
+        var from = { x: head.x, y: head.y };
+        head.x = exit.x;
+        head.y = exit.y;
+        portalJump(from, head);
+      }
+    }
+
+    var eatIndex = foodAtCell(head.x, head.y);
+    var eating = eatIndex >= 0;
     var body = eating ? state.snake : state.snake.slice(0, -1);
 
     for (var i = 0; i < body.length; i++) {
@@ -548,33 +836,40 @@
     }
 
     // Rival combat: body contact bites, head contact is a length duel.
-    if (state.ai) {
-      var aiHit = -1;
-      for (var a = 0; a < state.ai.snake.length; a++) {
-        if (state.ai.snake[a].x === head.x && state.ai.snake[a].y === head.y) {
-          aiHit = a;
-          break;
-        }
-      }
+    if (state.ais.length) {
+      var rivals = state.ais.slice();
 
-      if (aiHit === 0) {
-        if (state.snake.length >= state.ai.snake.length) {
-          endAI('DUEL WON  +100', 100, true);
-          announce('DUEL WON!', 'win');
-          sound.duel();
-          buzz(35);
-        } else {
-          finish(false, 'cpu');
-          return;
+      for (var r = 0; r < rivals.length; r++) {
+        var cpu = rivals[r];
+        if (state.ais.indexOf(cpu) === -1) continue;
+
+        var aiHit = -1;
+        for (var a = 0; a < cpu.snake.length; a++) {
+          if (cpu.snake[a].x === head.x && cpu.snake[a].y === head.y) {
+            aiHit = a;
+            break;
+          }
         }
-      } else if (aiHit > 0) {
-        biteAI(aiHit);
+
+        if (aiHit === 0) {
+          if (state.snake.length >= cpu.snake.length) {
+            endAI(cpu, 'DUEL WON  +100', 100, true);
+            announce('DUEL WON!', 'win');
+            sound.duel();
+            buzz(35);
+          } else {
+            finish(false, 'cpu');
+            return;
+          }
+        } else if (aiHit > 0) {
+          biteAI(cpu, aiHit);
+        }
       }
     }
 
     state.snake.unshift(head);
 
-    if (eating) eat();
+    if (eating) eat(eatIndex);
     else state.snake.pop();
   }
 
@@ -606,9 +901,35 @@
 
   /* ---------------- Rival CPU ---------------- */
 
+  function cpuTargetCount() {
+    if (state.level < AI_LEVEL) return 0;
+    return Math.min(AI_MAX, 1 + Math.floor((state.level - AI_LEVEL) / 2));
+  }
+
+  function rgbCss(c) {
+    return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
+  }
+
+  function pickCpuStyle() {
+    var available = [];
+    for (var i = 0; i < CPU_STYLES.length; i++) {
+      var used = false;
+      for (var a = 0; a < state.ais.length; a++) {
+        if (state.ais[a].style === CPU_STYLES[i]) {
+          used = true;
+          break;
+        }
+      }
+      if (!used) available.push(CPU_STYLES[i]);
+    }
+
+    var pool = available.length ? available : CPU_STYLES;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
   function spawnAI() {
     var spot = findAiSpot();
-    if (!spot) return;
+    if (!spot) return false;
 
     var cells = [
       { x: spot.x, y: spot.y },
@@ -616,28 +937,39 @@
       { x: spot.x - 2, y: spot.y }
     ];
 
-    state.ai = {
+    var ai = {
       snake: cells,
       prevSnake: cells.map(function (c) { return { x: c.x, y: c.y }; }),
       dir: { x: 1, y: 0 },
-      acc: 0
+      acc: 0,
+      hunting: false,
+      style: pickCpuStyle()
     };
+
+    state.ais.push(ai);
 
     ui.aiBadge.hidden = false;
     updateAiHud();
 
     var cell = cellSize();
-    addFloater(state.viewW / 2, state.viewH / 2, 'CPU ONLINE', '#7dd3fc', cell * 0.7);
-    announce('CPU ONLINE', 'warn');
+    addFloater(
+      (spot.x + 0.5) * cell,
+      (spot.y + 0.5) * cell - cell * 0.55,
+      'CPU ' + ai.style.name.toUpperCase(),
+      rgbCss(ai.style.head),
+      cell * 0.6
+    );
+    announce(state.ais.length > 1 ? 'CPU x' + state.ais.length + ' ONLINE' : 'CPU ONLINE', 'warn');
     sound.aiJoin();
     buzz(30);
+    return true;
   }
 
   function findAiSpot() {
     var head = state.snake[0];
     var fallback = null;
 
-    for (var attempt = 0; attempt < 300; attempt++) {
+    for (var attempt = 0; attempt < 400; attempt++) {
       var x = 2 + Math.floor(Math.random() * (state.cols - 3));
       var y = Math.floor(Math.random() * state.rows);
 
@@ -652,28 +984,101 @@
   }
 
   function aiCellFree(x, y) {
-    if (x < 0 || y < 0 || x >= state.cols || y >= state.rows) return false;
-    if (occupied(x, y)) return false;
-    if (state.food.x === x && state.food.y === y) return false;
-    return true;
+    return cellFree(x, y);
   }
 
-  function aiBlockedMap() {
-    var blocked = new Uint8Array(state.cols * state.rows);
+  function aiBlockedMap(self, openCells) {
+    var cols = state.cols;
+    var blocked = new Uint8Array(cols * state.rows);
     var i;
 
     for (i = 0; i < state.snake.length; i++) {
-      blocked[state.snake[i].y * state.cols + state.snake[i].x] = 1;
+      blocked[state.snake[i].y * cols + state.snake[i].x] = 1;
     }
 
-    if (state.ai) {
-      // The tail cell frees up this tick, so do not treat it as an obstacle.
-      for (i = 0; i < state.ai.snake.length - 1; i++) {
-        blocked[state.ai.snake[i].y * state.cols + state.ai.snake[i].x] = 1;
+    for (i = 0; i < state.blocks.length; i++) {
+      blocked[state.blocks[i].y * cols + state.blocks[i].x] = 1;
+    }
+
+    for (i = 0; i < state.holes.length; i++) {
+      blocked[state.holes[i].y * cols + state.holes[i].x] = 1;
+    }
+
+    // Each snake's tail moves away this tick, so leave the last cell open.
+    for (var a = 0; a < state.ais.length; a++) {
+      var snake = state.ais[a].snake;
+      var limit = snake.length - 1;
+      for (i = 0; i < limit; i++) {
+        blocked[snake[i].y * cols + snake[i].x] = 1;
+      }
+    }
+
+    // Never plan a path through our own head cell.
+    var own = self.snake[0];
+    blocked[own.y * cols + own.x] = 1;
+
+    // A hunting CPU may step onto the tail it is chasing.
+    if (openCells && openCells.length) {
+      for (i = 0; i < openCells.length; i++) {
+        if (typeof openCells[i] === 'number' && openCells[i] >= 0) {
+          blocked[openCells[i]] = 0;
+        }
       }
     }
 
     return blocked;
+  }
+
+  function nearestFood(ai) {
+    var head = ai.snake[0];
+    var best = null;
+    var bestD = Infinity;
+
+    for (var i = 0; i < state.foods.length; i++) {
+      var food = state.foods[i];
+      var dx = Math.abs(food.x - head.x);
+      var dy = Math.abs(food.y - head.y);
+      if (state.wrap) {
+        dx = Math.min(dx, state.cols - dx);
+        dy = Math.min(dy, state.rows - dy);
+      }
+      var d = dx + dy;
+      if (d < bestD) {
+        bestD = d;
+        best = food;
+      }
+    }
+
+    return best;
+  }
+
+  // One CPU at a time is assigned to chase the player's tail.
+  function huntLeader() {
+    if (!huntActive()) return null;
+
+    var tail = playerTailCell();
+    if (!tail) return null;
+
+    var best = null;
+    var bestD = Infinity;
+
+    for (var i = 0; i < state.ais.length; i++) {
+      var ai = state.ais[i];
+      var head = ai.snake[0];
+      var dx = Math.abs(head.x - tail.x);
+      var dy = Math.abs(head.y - tail.y);
+      if (state.wrap) {
+        dx = Math.min(dx, state.cols - dx);
+        dy = Math.min(dy, state.rows - dy);
+      }
+      var d = dx + dy;
+      if (d < bestD) {
+        bestD = d;
+        best = ai;
+      }
+    }
+
+    return best;
   }
 
   function aiChooseDir(ai) {
@@ -682,9 +1087,28 @@
     var total = cols * rows;
     var head = ai.snake[0];
     var start = head.y * cols + head.x;
-    var goal = state.food.y * cols + state.food.x;
-    var blocked = aiBlockedMap();
 
+    var hunting = huntLeader() === ai;
+    ai.hunting = hunting;
+
+    var tail = playerTailCell();
+    // Aim one segment ahead of the tail: the tail will move there next tick,
+    // and letting the CPU step through the tail cell makes the bite land.
+    var goalCell = hunting
+      ? (state.snake.length > 1 ? state.snake[state.snake.length - 2] : tail)
+      : nearestFood(ai);
+
+    var openCells = [];
+    if (hunting && tail && goalCell) {
+      openCells.push(tail.y * cols + tail.x);
+      openCells.push(goalCell.y * cols + goalCell.x);
+    }
+
+    var blocked = aiBlockedMap(ai, openCells);
+
+    if (!goalCell) return aiSurviveDir(ai, blocked);
+
+    var goal = goalCell.y * cols + goalCell.x;
     if (start === goal) return ai.dir;
 
     var seen = new Uint8Array(total);
@@ -798,22 +1222,26 @@
   }
 
   function updateAI(dt) {
-    var ai = state.ai;
-    if (!ai) return;
+    if (!state.ais.length) return;
 
-    var ms = aiStepMs();
-    ai.acc += dt;
+    var list = state.ais.slice();
+    for (var i = 0; i < list.length; i++) {
+      var ai = list[i];
+      if (state.ais.indexOf(ai) === -1) continue;
 
-    var guard = 0;
-    while (ai.acc >= ms && state.ai && state.phase === 'playing' && guard++ < 3) {
-      ai.acc -= ms;
-      aiStep();
+      var ms = aiStepMs(ai);
+      ai.acc += dt;
+
+      var guard = 0;
+      while (ai.acc >= ms && state.ais.indexOf(ai) !== -1 && state.phase === 'playing' && guard++ < 3) {
+        ai.acc -= ms;
+        aiStep(ai);
+      }
     }
   }
 
-  function aiStep() {
-    var ai = state.ai;
-    if (!ai) return;
+  function aiStep(ai) {
+    if (!ai || state.ais.indexOf(ai) === -1) return;
 
     ai.prevSnake = ai.snake.map(function (c) { return { x: c.x, y: c.y }; });
     ai.dir = aiChooseDir(ai);
@@ -827,23 +1255,69 @@
       head.x = (head.x + state.cols) % state.cols;
       head.y = (head.y + state.rows) % state.rows;
     } else if (head.x < 0 || head.y < 0 || head.x >= state.cols || head.y >= state.rows) {
-      crashAI('wall');
+      crashAI(ai, 'wall');
+      return;
+    }
+
+    var entry = holeAt(head.x, head.y);
+    if (entry) {
+      var exit = partnerHole(entry);
+      if (exit) {
+        var from = { x: head.x, y: head.y };
+        head.x = exit.x;
+        head.y = exit.y;
+        portalJump(from, head);
+      }
+    }
+
+    if (hasBlock(head.x, head.y)) {
+      crashAI(ai, 'hazard');
       return;
     }
 
     var i;
+    var playerHit = -1;
     for (i = 0; i < state.snake.length; i++) {
       if (state.snake[i].x === head.x && state.snake[i].y === head.y) {
-        crashAI('player');
-        return;
+        playerHit = i;
+        break;
       }
     }
 
-    var eating = head.x === state.food.x && head.y === state.food.y;
+    if (playerHit === 0) {
+      if (ai.snake.length > state.snake.length) {
+        finish(false, 'cpu');
+      } else {
+        endAI(ai, 'DUEL WON  +100', 100, true);
+        announce('DUEL WON!', 'win');
+        sound.duel();
+        buzz(35);
+      }
+      return;
+    }
+
+    if (playerHit > 0) {
+      if (!bitePlayer(ai, playerHit)) return;
+    }
+
+    for (var a = 0; a < state.ais.length; a++) {
+      var other = state.ais[a];
+      if (other === ai) continue;
+      for (i = 0; i < other.snake.length; i++) {
+        if (other.snake[i].x === head.x && other.snake[i].y === head.y) {
+          crashAI(ai, 'cpu');
+          return;
+        }
+      }
+    }
+
+    var eatIndex = foodAtCell(head.x, head.y);
+    var eating = eatIndex >= 0;
     var limit = eating ? ai.snake.length : ai.snake.length - 1;
+
     for (i = 0; i < limit; i++) {
       if (ai.snake[i].x === head.x && ai.snake[i].y === head.y) {
-        crashAI('self');
+        crashAI(ai, 'self');
         return;
       }
     }
@@ -851,40 +1325,52 @@
     ai.snake.unshift(head);
 
     if (eating) {
+      state.foods.splice(eatIndex, 1);
       state.aiScore += 10;
       updateAiHud();
       sound.aiEat();
 
       var cell = cellSize();
-      burst((head.x + 0.5) * cell, (head.y + 0.5) * cell, 10, ['#7dd3fc', '#22d3ee', '#e0fbff'], 130);
-      addFloater((head.x + 0.5) * cell, (head.y + 0.5) * cell - cell * 0.3, 'CPU', '#a5f3fc', cell * 0.5);
+      var colors = [rgbCss(ai.style.head), rgbCss(ai.style.tail), '#e0fbff'];
+      burst((head.x + 0.5) * cell, (head.y + 0.5) * cell, 10, colors, 130);
+      addFloater(
+        (head.x + 0.5) * cell,
+        (head.y + 0.5) * cell - cell * 0.3,
+        'CPU',
+        rgbCss(ai.style.head),
+        cell * 0.5
+      );
 
       if (ai.snake.length > AI_MAX_LENGTH) ai.snake.pop();
-      spawnFood();
+      if (state.foods.length === 0) spawnFoodWave();
     } else {
       ai.snake.pop();
     }
   }
 
-  function endAI(message, reward, countKill) {
-    var ai = state.ai;
+  function endAI(ai, message, reward, countKill) {
     if (!ai) return;
+
+    var index = state.ais.indexOf(ai);
+    if (index === -1) return;
 
     var cell = cellSize();
     var head = ai.snake[0];
+    var colors = [rgbCss(ai.style.head), rgbCss(ai.style.tail), '#ffffff'];
+
     if (head) {
       burst(
         (head.x + 0.5) * cell,
         (head.y + 0.5) * cell,
         24,
-        ['#7dd3fc', '#22d3ee', '#ffffff'],
+        colors,
         200
       );
       addFloater(
         (head.x + 0.5) * cell,
         (head.y + 0.5) * cell - cell * 0.45,
         message,
-        '#a5f3fc',
+        rgbCss(ai.style.head),
         cell * 0.6
       );
     }
@@ -892,16 +1378,15 @@
     if (reward) award(reward);
     if (countKill) state.cpuKills++;
 
-    state.ai = null;
+    state.ais.splice(index, 1);
     state.aiRespawnAt = state.pulse + AI_CRASH_DELAY;
-    ui.aiBadge.hidden = true;
+    ui.aiBadge.hidden = state.ais.length === 0;
     updateAiHud();
     state.shake = Math.max(state.shake, 0.55);
   }
 
-  function biteAI(index) {
-    var ai = state.ai;
-    if (!ai) return;
+  function biteAI(ai, index) {
+    if (!ai || state.ais.indexOf(ai) === -1) return;
 
     var cell = cellSize();
     var cut = ai.snake.slice(index);
@@ -913,18 +1398,19 @@
     ai.snake.length = index;
     ai.prevSnake = ai.snake.map(function (c) { return { x: c.x, y: c.y }; });
 
+    var cutColors = [rgbCss(ai.style.head), rgbCss(ai.style.tail), '#e0fbff'];
     for (s = 0; s < cut.length && s < 6; s++) {
       burst(
         (cut[s].x + 0.5) * cell,
         (cut[s].y + 0.5) * cell,
         4,
-        ['#7dd3fc', '#22d3ee', '#e0fbff'],
+        cutColors,
         130
       );
     }
 
     if (ai.snake.length < 3) {
-      endAI('CPU DOWN  +100', 100, true);
+      endAI(ai, 'CPU DOWN  +100', 100, true);
       announce('CPU DOWN!', 'win');
       sound.bite();
       sound.aiCrash();
@@ -939,7 +1425,7 @@
       (target.x + 0.5) * cell,
       (target.y + 0.5) * cell - cell * 0.35,
       'CHOMP +' + pts,
-      '#a5f3fc',
+      rgbCss(ai.style.head),
       cell * 0.55
     );
     announce('CHOMP!', 'hit');
@@ -949,20 +1435,63 @@
     state.shake = Math.max(state.shake, 0.35);
   }
 
-  function crashAI(reason) {
-    if (!state.ai) return;
+  function bitePlayer(ai, index) {
+    var cell = cellSize();
+    var cut = state.snake.slice(index);
+    var target = cut[0];
+    var removed = cut.length;
+    var s;
 
-    if (reason === 'player') {
-      // The CPU ran into your body: count it as a win for you.
-      endAI('CPU DOWN  +100', 100, true);
-      announce('CPU DOWN!', 'win');
-      sound.duel();
-      buzz(35);
-    } else {
-      endAI('CPU DOWN', 0, false);
-      announce('CPU DOWN', 'win');
-      sound.aiCrash();
+    // The CPU eats your tail: everything from the contact point back is gone.
+    state.snake.length = index;
+
+    for (s = 0; s < cut.length && s < 6; s++) {
+      burst(
+        (cut[s].x + 0.5) * cell,
+        (cut[s].y + 0.5) * cell,
+        5,
+        ['#86ffc4', '#4ade80', '#ffd166', '#ff5f6d'],
+        140
+      );
     }
+
+    state.aiScore += 10 * removed;
+    state.tailsLost++;
+    state.huntCooldownUntil = state.pulse + HUNT_COOLDOWN;
+    ai.hunting = false;
+    state.flash = Math.max(state.flash, 0.55);
+    updateAiHud();
+    updateHud();
+
+    addFloater(
+      (target.x + 0.5) * cell,
+      (target.y + 0.5) * cell - cell * 0.35,
+      'TAIL -' + removed,
+      '#ffb3ba',
+      cell * 0.55
+    );
+
+    state.shake = Math.max(state.shake, 0.4);
+    sound.bite();
+
+    if (state.snake.length < 3) {
+      announce('TAIL EATEN!', 'hit');
+      buzz(40);
+      finish(false, 'tail');
+      return false;
+    }
+
+    announce('CPU ATE YOUR TAIL!', 'hit');
+    buzz(26);
+    return true;
+  }
+
+  function crashAI(ai, reason) {
+    if (!ai || state.ais.indexOf(ai) === -1) return;
+
+    endAI(ai, reason === 'hazard' ? 'CPU CRASH' : 'CPU DOWN', 0, false);
+    announce('CPU DOWN', 'win');
+    sound.aiCrash();
   }
 
   /* ---------------- Effects ---------------- */
@@ -1048,20 +1577,31 @@
       ctx.translate((Math.random() * 2 - 1) * amp, (Math.random() * 2 - 1) * amp);
     }
 
+    drawHazards(cell);
     drawFood(cell);
+    drawHuntTarget(cell);
 
-    if (state.ai) {
-      var aiT = clamp(state.ai.acc / aiStepMs(), 0, 1);
-      drawSnake(state.ai.snake, state.ai.prevSnake, AI_STYLE, cell, aiT, state.ai.dir);
+    for (var a = 0; a < state.ais.length; a++) {
+      var ai = state.ais[a];
+      var aiT = clamp(ai.acc / aiStepMs(ai), 0, 1);
+      drawSnake(ai.snake, ai.prevSnake, ai.style, cell, aiT, ai.dir, ai.hunting);
     }
 
-    drawSnake(state.snake, state.prevSnake, PLAYER_STYLE, cell, t, state.dir);
+    drawSnake(state.snake, state.prevSnake, PLAYER_STYLE, cell, t, state.dir, false);
 
     drawParticles();
     drawFloaters();
     ctx.restore();
 
+    if (huntActive()) drawHuntFrame(viewW, viewH);
     if (state.flash > 0) drawFlash(viewW, viewH);
+  }
+
+  function drawHuntFrame(viewW, viewH) {
+    var beat = 0.5 + 0.5 * Math.sin(state.pulse / 260);
+    ctx.strokeStyle = 'rgba(255, 92, 112, ' + (0.16 + beat * 0.2) + ')';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, viewW - 4, viewH - 4);
   }
 
   function drawBoard(cell) {
@@ -1088,37 +1628,177 @@
     ctx.stroke();
   }
 
-  function drawFood(cell) {
-    var age = state.pulse - state.foodAt;
-    var pop = age < 240 ? easeOutBack(clamp(age / 240, 0, 1)) : 1;
-    if (pop <= 0.02) return;
+  function roundedRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
 
-    var beat = 1 + Math.sin(state.pulse / 300) * 0.06;
-    var r = cell * 0.29 * pop * beat;
-    var cx = (state.food.x + 0.5) * cell;
-    var cy = (state.food.y + 0.5) * cell;
+  function drawHazards(cell) {
+    var i;
+    var beat = 0.5 + 0.5 * Math.sin(state.pulse / 420);
 
-    var halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 2.6);
-    halo.addColorStop(0, 'rgba(255, 95, 109, 0.34)');
-    halo.addColorStop(1, 'rgba(255, 95, 109, 0)');
+    for (i = 0; i < state.holes.length; i++) {
+      var hole = state.holes[i];
+      var hx = (hole.x + 0.5) * cell;
+      var hy = (hole.y + 0.5) * cell;
+      var hr = cell * 0.42;
+      var tone = PORTAL_STYLES[(hole.pair - 1) % PORTAL_STYLES.length];
+
+      var halo = ctx.createRadialGradient(hx, hy, hr * 0.15, hx, hy, hr * 1.7);
+      halo.addColorStop(0, 'rgba(2, 4, 10, 0.98)');
+      halo.addColorStop(0.62, 'rgba(15, 23, 42, 0.95)');
+      halo.addColorStop(1, 'rgba(' + tone + ', 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(hx, hy, hr * 1.7, 0, TAU);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.rotate(state.pulse / 900 + hole.pair * 0.8);
+
+      ctx.strokeStyle = 'rgba(' + tone + ', ' + (0.55 + beat * 0.35) + ')';
+      ctx.lineWidth = Math.max(1, cell * 0.06);
+      ctx.beginPath();
+      ctx.arc(0, 0, hr, 0.15, Math.PI * 1.65);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(' + tone + ', 0.45)';
+      ctx.lineWidth = Math.max(1, cell * 0.04);
+      ctx.beginPath();
+      ctx.arc(0, 0, hr * 0.68, Math.PI * 0.6, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.86)';
+      ctx.beginPath();
+      ctx.arc(hx, hy, hr * 0.52, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(' + tone + ', 0.95)';
+      ctx.font = '800 ' + Math.max(7, Math.round(cell * 0.34)) +
+        'px ui-sans-serif, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(hole.pair), hx, hy + cell * 0.01);
+    }
+
+    for (i = 0; i < state.blocks.length; i++) {
+      var block = state.blocks[i];
+      var pad = cell * 0.09;
+      var bx = block.x * cell + pad;
+      var by = block.y * cell + pad;
+      var bw = cell - pad * 2;
+      var bh = cell - pad * 2;
+      var radius = cell * 0.16;
+
+      var g = ctx.createLinearGradient(bx, by, bx, by + bh);
+      g.addColorStop(0, '#5b7292');
+      g.addColorStop(0.5, '#33425e');
+      g.addColorStop(1, '#1d2942');
+
+      roundedRect(bx, by, bw, bh, radius);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(174, 199, 235, 0.4)';
+      ctx.lineWidth = Math.max(1, cell * 0.05);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(200, 225, 255, 0.26)';
+      roundedRect(bx + bw * 0.16, by + bh * 0.14, bw * 0.68, bh * 0.22, radius * 0.55);
+      ctx.fill();
+    }
+  }
+
+  function drawHuntTarget(cell) {
+    var leader = huntLeader();
+    var tail = playerTailCell();
+    if (!leader || !tail) return;
+
+    var cx = (tail.x + 0.5) * cell;
+    var cy = (tail.y + 0.5) * cell;
+    var beat = 0.5 + 0.5 * Math.sin(state.pulse / 170);
+    var r = cell * (0.46 + beat * 0.12);
+
+    var halo = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.5);
+    halo.addColorStop(0, 'rgba(255, 92, 112, 0)');
+    halo.addColorStop(0.7, 'rgba(255, 92, 112, ' + (0.16 + beat * 0.14) + ')');
+    halo.addColorStop(1, 'rgba(255, 92, 112, 0)');
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 2.6, 0, TAU);
+    ctx.arc(cx, cy, r * 1.5, 0, TAU);
     ctx.fill();
 
     ctx.save();
-    ctx.shadowColor = 'rgba(255, 95, 109, 0.9)';
-    ctx.shadowBlur = cell * 0.8;
-    ctx.fillStyle = '#ff5f6d';
+    ctx.translate(cx, cy);
+    ctx.rotate(state.pulse / 520);
+    ctx.strokeStyle = 'rgba(255, 120, 136, ' + (0.55 + beat * 0.4) + ')';
+    ctx.lineWidth = Math.max(1.4, cell * 0.07);
+    ctx.setLineDash([cell * 0.18, cell * 0.12]);
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, TAU);
-    ctx.fill();
+    ctx.arc(0, 0, r, 0, TAU);
+    ctx.stroke();
     ctx.restore();
+    ctx.setLineDash([]);
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
-    ctx.beginPath();
-    ctx.arc(cx - r * 0.32, cy - r * 0.36, r * 0.24, 0, TAU);
-    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 150, 165, ' + (0.6 + beat * 0.35) + ')';
+    ctx.lineWidth = Math.max(1, cell * 0.05);
+    var tick = cell * 0.16;
+    for (var i = 0; i < 4; i++) {
+      var angle = i * Math.PI / 2;
+      var inner = r + cell * 0.06;
+      var outer = inner + tick;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
+      ctx.lineTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
+      ctx.stroke();
+    }
+  }
+
+  function drawFood(cell) {
+    var beat = 1 + Math.sin(state.pulse / 300) * 0.06;
+
+    for (var i = 0; i < state.foods.length; i++) {
+      var food = state.foods[i];
+      var age = state.pulse - food.at;
+      var pop = age < 240 ? easeOutBack(clamp(age / 240, 0, 1)) : 1;
+      if (pop <= 0.02) continue;
+
+      var r = cell * 0.29 * pop * beat;
+      var cx = (food.x + 0.5) * cell;
+      var cy = (food.y + 0.5) * cell;
+
+      var halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 2.6);
+      halo.addColorStop(0, 'rgba(255, 95, 109, 0.34)');
+      halo.addColorStop(1, 'rgba(255, 95, 109, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 2.6, 0, TAU);
+      ctx.fill();
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(255, 95, 109, 0.9)';
+      ctx.shadowBlur = cell * 0.8;
+      ctx.fillStyle = '#ff5f6d';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.32, cy - r * 0.36, r * 0.24, 0, TAU);
+      ctx.fill();
+    }
   }
 
   function snakePoints(snake, prevSnake, cell, t) {
@@ -1142,7 +1822,7 @@
     return pts;
   }
 
-  function drawSnake(snake, prevSnake, style, cell, t, dir) {
+  function drawSnake(snake, prevSnake, style, cell, t, dir, danger) {
     var n = snake.length;
     if (!n) return;
 
@@ -1189,6 +1869,15 @@
     ctx.restore();
 
     drawEyes(head, cell, snake, prevSnake, dir);
+
+    if (danger) {
+      var beat = 0.5 + 0.5 * Math.sin(state.pulse / 170);
+      ctx.strokeStyle = 'rgba(255, 92, 112, ' + (0.55 + beat * 0.4) + ')';
+      ctx.lineWidth = Math.max(1.6, cell * 0.08);
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, cell * (0.5 + beat * 0.09), 0, TAU);
+      ctx.stroke();
+    }
   }
 
   function drawEyes(head, cell, snake, prevSnake, dir) {
@@ -1302,6 +1991,7 @@
     var dt = state.last ? Math.min(90, now - state.last) : 0;
     state.last = now;
     state.pulse += dt;
+    updateHuntHud();
 
     if (state.phase === 'playing') {
       var ms = stepMs();
@@ -1314,10 +2004,19 @@
       }
 
       if (state.phase === 'playing') {
-        if (state.level >= AI_LEVEL && !state.ai && state.pulse >= state.aiRespawnAt) {
-          spawnAI();
+        if (state.level >= AI_LEVEL) {
+          var target = cpuTargetCount();
+
+          if (state.ais.length < target && state.pulse >= state.aiRespawnAt) {
+            if (spawnAI()) {
+              state.aiRespawnAt = state.pulse + AI_SPAWN_GAP;
+            } else {
+              state.aiRespawnAt = state.pulse + 900;
+            }
+          }
         }
-        if (state.ai) updateAI(dt);
+
+        if (state.ais.length) updateAI(dt);
       }
     }
 

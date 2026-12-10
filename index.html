@@ -47,7 +47,7 @@
             <strong id="level">1</strong>
           </div>
           <div class="chip chip--cpu" id="ai-badge" hidden>
-            <span>CPU</span>
+            <span id="ai-label">CPU</span>
             <strong id="ai-score">0</strong>
           </div>
         </div>
@@ -71,10 +71,24 @@
           <div class="card">
             <p class="eyebrow" id="overlay-eyebrow">Mini arcade</p>
             <h2 id="overlay-title">Snake</h2>
-            <p class="overlay-text" id="overlay-text">Grab dots. At level 3 the CPU joins — bite its body to cut it, or clash head-on when you are longer.</p>
+            <p class="overlay-text" id="overlay-text">Grab 1-3 meats. Blocks are deadly; matching holes warp you across the board. Reach level 30 to win. From level 5 CPUs hunt your long tail — bite theirs back!</p>
             <span class="badge" id="badge" hidden>New best</span>
 
+            <div class="stats" id="overlay-stats" hidden>
+              <div class="stat"><span>Score</span><strong id="stat-score">0</strong></div>
+              <div class="stat"><span>Level</span><strong id="stat-level">1</strong></div>
+              <div class="stat"><span>Length</span><strong id="stat-length">3</strong></div>
+              <div class="stat"><span>CPU downs</span><strong id="stat-kills">0</strong></div>
+            </div>
+
             <div class="setup" id="setup">
+              <div class="legend" aria-label="Board legend">
+                <span><i class="swatch swatch--meat"></i>Meat</span>
+                <span><i class="swatch swatch--block"></i>Block</span>
+                <span><i class="swatch swatch--portal"></i>Portal</span>
+                <span><i class="swatch swatch--cpu"></i>Rival</span>
+              </div>
+
               <div class="setup-row">
                 <span class="setup-label">Speed</span>
                 <div class="segmented" role="group" aria-label="Difficulty">
@@ -138,6 +152,16 @@
         <span class="dash-label">Mode</span>
         <p class="mode" id="mode-label">Classic &middot; Walls</p>
         <p class="duel" id="duel-label" hidden>You <b id="you-len">3</b> <span>&middot;</span> CPU <b id="cpu-len">3</b></p>
+        <p class="battle" id="battle-stats" hidden>
+          <span>Downs <b id="kill-count">0</b></span>
+          <span class="battle-sep">&middot;</span>
+          <span>Tails lost <b id="tail-count">0</b></span>
+        </p>
+        <p class="hunt" id="hunt-indicator" aria-live="polite" hidden>
+          <span class="hunt-dot" aria-hidden="true"></span>
+          <span id="hunt-text">CPU hunting your tail</span>
+        </p>
+        <p class="win-target" id="win-target">Win at level 30</p>
       </div>
 
       <div class="dash-group keys">
@@ -162,7 +186,7 @@
         </div>
       </div>
 
-      <p class="dash-note">Eat 5 dots to level up. At level 3 the cyan CPU joins — bite its body to cut it down, or hit it head-on when you are longer.</p>
+      <p class="dash-note">Meat drops in waves of 1-3. Blocks kill; matching numbered holes warp you across the board. From level 5 CPUs hunt your long tail — bite theirs back. Reach level 30 to win.</p>
     </aside>
   </div>
 
